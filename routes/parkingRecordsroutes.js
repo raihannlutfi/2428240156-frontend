@@ -18,6 +18,7 @@ const verifyToken = require('../middlewares/verifyToken');
 const hanyaRole = require('../middlewares/hanyaRole');
 
 router.get('/', c.getAll);
+router.get('/my-vehicles', verifyToken, hanyaRole('user', 'admin'), c.getMyVehicles);
 router.get('/:id', c.getById);
 // user dan admin
 router.post('/', verifyToken, hanyaRole('user', 'admin'), c.create);

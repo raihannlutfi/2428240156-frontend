@@ -7,9 +7,9 @@ const kendaraan = require('./models/kendaraanModel');
 const parkingRecords = require('./models/parkingRecordsModel');
 
 const DATA_KENDARAAN = [
-  { jenisKendaraan: 'Sepeda Motor', warna: 'Hitam' },
-  { jenisKendaraan: 'Mobil', warna: 'Putih' },
-  { jenisKendaraan: 'Sepeda', warna: 'Merah' },
+  { jenisKendaraan: 'Sepeda Motor' },
+  { jenisKendaraan: 'Mobil' },
+  { jenisKendaraan: 'Sepeda' },
 ];
 
 const PLAT_NOMOR = [
@@ -51,7 +51,6 @@ async function main() {
       kendaraan: {
         kendaraanId,
         jenisKendaraan: dataKendaraan.jenisKendaraan,
-        warna: dataKendaraan.warna,
       },
       kendaraanId,
     };

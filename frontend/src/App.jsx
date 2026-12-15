@@ -60,18 +60,23 @@ function App() {
   const [activePage, setActivePage] = useState('dashboard')
   const [records, setRecords] = useState([])
   const [vehicles, setVehicles] = useState([])
+  const [savedVehicles, setSavedVehicles] = useState([])
   const [users, setUsers] = useState([])
   const [page, setPage] = useState(1)
   const [total, setTotal] = useState(0)
+  const [totalBiaya, setTotalBiaya] = useState(0)
+  const [activeCount, setActiveCount] = useState(0)
   const [totalPages, setTotalPages] = useState(1)
   const [search, setSearch] = useState('')
   const [statusFilter, setStatusFilter] = useState('all')
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
+  const [successMessage, setSuccessMessage] = useState('')
   const [reloadKey, setReloadKey] = useState(0)
   const [dialog, setDialog] = useState('')
   const [selectedUser, setSelectedUser] = useState(null)
   const [busyRecord, setBusyRecord] = useState('')
+  const [busyPlate, setBusyPlate] = useState('')
 
   useEffect(() => {
     if (!token) return undefined
@@ -109,18 +114,25 @@ function App() {
     const userRequest = activePage === 'users' && user?.role === 'admin'
       ? request('/users', { token })
       : Promise.resolve([])
+    const savedVehiclesRequest = activePage === 'parking' && token
+      ? request('/parking-records/my-vehicles', { token })
+      : Promise.resolve([])
     Promise.all([
       request(`/parking-records?page=${page}&limit=${PAGE_SIZE}`),
       request('/kendaraan'),
       userRequest,
+      savedVehiclesRequest,
     ])
-      .then(([parkingResult, vehicleResult, userResult]) => {
+      .then(([parkingResult, vehicleResult, userResult, savedVehicleResult]) => {
         if (cancelled) return
         setRecords(parkingResult.data)
         setTotal(parkingResult.total)
+        setTotalBiaya(parkingResult.totalBiaya)
+        setActiveCount(parkingResult.activeCount)
         setTotalPages(Math.max(parkingResult.totalPages, 1))
         setVehicles(vehicleResult)
         setUsers(userResult)
+        setSavedVehicles(savedVehicleResult)
         setError('')
       })
       .catch((requestError) => {
@@ -183,31 +195,38 @@ function App() {
     setActivePage('dashboard')
   }
 
-  async function handleCreateParking({ platNomor, kendaraanId }) {
-    const vehicle = vehicles.find((item) => item._id === kendaraanId)
-    await request('/parking-records', {
+  async function handleCreateParking({ platNomor, jenisKendaraan }) {
+    const result = await request('/parking-records', {
       method: 'POST',
       token,
       body: {
         platNomor: platNomor.trim().toUpperCase(),
-        waktuMasuk: new Date().toISOString(),
-        biaya: 0,
-        ...(vehicle
-          ? {
-              kendaraanId: vehicle._id,
-              kendaraan: {
-                kendaraanId: vehicle._id,
-                jenisKendaraan: vehicle.jenisKendaraan,
-                warna: vehicle.warna,
-              },
-            }
-          : {}),
+        jenisKendaraan: jenisKendaraan.trim(),
       },
     })
     setDialog('')
     setPage(1)
     setLoading(true)
+    setSuccessMessage(result.alreadyActive
+      ? `Plat ${platNomor.trim().toUpperCase()} sudah tercatat sedang parkir.`
+      : `Kendaraan ${platNomor.trim().toUpperCase()} berhasil dicatat masuk.`)
     setReloadKey((value) => value + 1)
+  }
+
+  async function handleQuickEntry(vehicle) {
+    setBusyPlate(vehicle.platNomor)
+    setError('')
+    setSuccessMessage('')
+    try {
+      await handleCreateParking({
+        platNomor: vehicle.platNomor,
+        jenisKendaraan: vehicle.jenisKendaraan,
+      })
+    } catch (requestError) {
+      setError(requestError.message)
+    } finally {
+      setBusyPlate('')
+    }
   }
 
   async function handleCloseParking(record) {
@@ -222,9 +241,9 @@ function App() {
       await request(`/parking-records/${record._id}`, {
         method: 'PUT',
         token,
-        body: { waktuKeluar: new Date().toISOString() },
       })
       setLoading(true)
+      setSuccessMessage(`Kendaraan ${record.platNomor} berhasil dicatat keluar.`)
       setReloadKey((value) => value + 1)
     } catch (requestError) {
       setError(requestError.message)
@@ -237,7 +256,22 @@ function App() {
     await request('/kendaraan', { method: 'POST', token, body: vehicle })
     setDialog('')
     setLoading(true)
+    setSuccessMessage('Jenis kendaraan berhasil ditambahkan.')
     setReloadKey((value) => value + 1)
+  }
+
+  async function handleDeleteVehicle(vehicle) {
+    if (!window.confirm(`Hapus jenis kendaraan "${vehicle.jenisKendaraan}"?`)) return
+
+    setError('')
+    try {
+      await request(`/kendaraan/${vehicle._id}`, { method: 'DELETE', token })
+      setLoading(true)
+      setSuccessMessage('Jenis kendaraan berhasil dihapus.')
+      setReloadKey((value) => value + 1)
+    } catch (requestError) {
+      setError(requestError.message)
+    }
   }
 
   async function handleResetPassword(userId, password) {
@@ -262,8 +296,6 @@ function App() {
       setError(requestError.message)
     }
   }
-
-  const activeCount = records.filter((record) => !record.waktuKeluar).length
 
   return (
     <div className="app-shell">
@@ -292,6 +324,15 @@ function App() {
           >
             <span className="nav-icon">02</span>Kendaraan
           </button>
+          <button
+            className={activePage === 'parking' ? 'nav-item active' : 'nav-item'}
+            onClick={() => {
+              setLoading(true)
+              setActivePage('parking')
+            }}
+          >
+            <span className="nav-icon">03</span>Catat Parkir
+          </button>
           {user?.role === 'admin' && (
             <button
               className={activePage === 'users' ? 'nav-item active' : 'nav-item'}
@@ -300,7 +341,7 @@ function App() {
                 setActivePage('users')
               }}
             >
-              <span className="nav-icon">03</span>Pengguna
+              <span className="nav-icon">04</span>Pengguna
             </button>
           )}
         </nav>
@@ -314,7 +355,11 @@ function App() {
       <main className="main-area">
         <header className="topbar">
           <div className="breadcrumb">
-            ParkirKu <span>/</span> {activePage === 'dashboard' ? 'Dashboard' : activePage === 'vehicles' ? 'Kendaraan' : 'Pengguna'}
+            ParkirKu <span>/</span> {
+              activePage === 'dashboard' ? 'Dashboard'
+                : activePage === 'vehicles' ? 'Kendaraan'
+                  : activePage === 'parking' ? 'Catat Parkir' : 'Pengguna'
+            }
           </div>
           <div className="account-area">
             {authLoading ? (
@@ -334,6 +379,7 @@ function App() {
         <div className="page-content">
           {authNotice && !user && <div className="notice">{authNotice}</div>}
           {error && <div className="error-banner" role="alert">{error}</div>}
+          {successMessage && <div className="success-banner" role="status">{successMessage}</div>}
 
           {activePage === 'dashboard' ? (
             <>
@@ -345,23 +391,30 @@ function App() {
                 </div>
                 <button
                   className="button button-primary"
-                  onClick={() => setDialog(user ? 'parking' : 'account')}
+                  onClick={() => {
+                    if (!user) setDialog('account')
+                    else {
+                      setLoading(true)
+                      setActivePage('parking')
+                    }
+                  }}
                 >
-                  <span className="button-plus">+</span> Catat kendaraan masuk
+                  <span className="button-plus">+</span> Catat kendaraan
                 </button>
               </section>
 
               <section className="stats-grid" aria-label="Ringkasan parkir">
                 <StatCard label="Total catatan" value={total} detail="Seluruh riwayat parkir" tone="blue" />
-                <StatCard label="Sedang parkir" value={activeCount} detail="Pada halaman ini" tone="green" />
+                <StatCard label="Sedang parkir" value={activeCount} detail="Seluruh kendaraan" tone="green" />
                 <StatCard label="Jenis kendaraan" value={vehicles.length} detail="Terdaftar di sistem" tone="violet" />
+                <StatCard label="Total biaya parkir" value={formatCurrency(totalBiaya)} detail="Rp5.000 per jam penuh" tone="blue" />
               </section>
 
               <section className="panel">
                 <div className="panel-heading">
                   <div>
                     <h2>Aktivitas parkir</h2>
-                    <p>Catatan kendaraan terbaru yang tersimpan.</p>
+                    <p>Tarif Rp5.000 per jam penuh; biaya dihitung saat kendaraan keluar.</p>
                   </div>
                   <button className="button button-secondary button-small" onClick={loadData} disabled={loading}>
                     Muat ulang
@@ -392,6 +445,7 @@ function App() {
                   records={filteredRecords}
                   loading={loading}
                   isAdmin={user?.role === 'admin'}
+                  currentUserId={user?.id}
                   busyRecord={busyRecord}
                   onClose={handleCloseParking}
                   onDelete={handleDeleteRecord}
@@ -429,7 +483,7 @@ function App() {
                 <div>
                   <p className="eyebrow">DATA MASTER</p>
                   <h1>Kendaraan</h1>
-                  <p className="page-description">Daftar jenis dan warna kendaraan yang tersedia.</p>
+                  <p className="page-description">Daftar jenis kendaraan yang tersedia untuk dicatat.</p>
                 </div>
                 {user?.role === 'admin' && (
                   <button className="button button-primary" onClick={() => setDialog('vehicle')}>
@@ -450,9 +504,24 @@ function App() {
                     Muat ulang
                   </button>
                 </div>
-                <VehicleTable vehicles={vehicles} loading={loading} />
+                <VehicleTable
+                  vehicles={vehicles}
+                  loading={loading}
+                  canDelete={user?.role === 'admin'}
+                  onDelete={handleDeleteVehicle}
+                />
               </section>
             </section>
+          ) : activePage === 'parking' ? (
+            <ParkingPage
+              user={user}
+              savedVehicles={savedVehicles}
+              loading={loading}
+              busyPlate={busyPlate}
+              onLogin={() => setDialog('account')}
+              onRegisterVehicle={() => setDialog('parking')}
+              onQuickEntry={handleQuickEntry}
+            />
           ) : user?.role === 'admin' ? (
             <UsersPage
               users={users}
@@ -477,7 +546,6 @@ function App() {
       )}
       {dialog === 'parking' && (
         <ParkingDialog
-          vehicles={vehicles}
           onClose={() => setDialog('')}
           onSubmit={handleCreateParking}
         />
@@ -512,7 +580,7 @@ function StatCard({ label, value, detail, tone }) {
   )
 }
 
-function ParkingTable({ records, loading, isAdmin, busyRecord, onClose, onDelete }) {
+function ParkingTable({ records, loading, isAdmin, currentUserId, busyRecord, onClose, onDelete }) {
   if (loading) return <div className="empty-state">Memuat catatan parkir...</div>
   if (!records.length) return <div className="empty-state">Tidak ada catatan yang cocok.</div>
 
@@ -533,6 +601,7 @@ function ParkingTable({ records, loading, isAdmin, busyRecord, onClose, onDelete
         <tbody>
           {records.map((record) => {
             const active = !record.waktuKeluar
+            const canClose = isAdmin || String(record.userId || '') === currentUserId
             const vehicleName = record.kendaraan?.jenisKendaraan
               || record.kendaraanId?.jenisKendaraan
               || '-'
@@ -542,7 +611,7 @@ function ParkingTable({ records, loading, isAdmin, busyRecord, onClose, onDelete
                 <td>{vehicleName}</td>
                 <td>{formatDate(record.waktuMasuk)}</td>
                 <td>{formatDate(record.waktuKeluar)}</td>
-                <td>{formatCurrency(record.biaya)}</td>
+                <td>{record.waktuKeluar ? formatCurrency(record.biaya) : 'Belum keluar'}</td>
                 <td>
                   <span className={active ? 'badge badge-active' : 'badge badge-complete'}>
                     <span />{active ? 'Parkir' : 'Selesai'}
@@ -550,7 +619,7 @@ function ParkingTable({ records, loading, isAdmin, busyRecord, onClose, onDelete
                 </td>
                 <td>
                   <div className="row-actions">
-                    {active && (
+                    {active && canClose && (
                       <button
                         className="text-button"
                         onClick={() => onClose(record)}
@@ -574,7 +643,7 @@ function ParkingTable({ records, loading, isAdmin, busyRecord, onClose, onDelete
   )
 }
 
-function VehicleTable({ vehicles, loading }) {
+function VehicleTable({ vehicles, loading, canDelete, onDelete }) {
   if (loading) return <div className="empty-state">Memuat kendaraan...</div>
   if (!vehicles.length) return <div className="empty-state">Belum ada jenis kendaraan terdaftar.</div>
 
@@ -582,18 +651,119 @@ function VehicleTable({ vehicles, loading }) {
     <div className="table-scroll">
       <table className="data-table">
         <thead>
-          <tr><th>Jenis kendaraan</th><th>Warna</th></tr>
+          <tr>
+            <th>Jenis kendaraan</th>
+            {canDelete && <th>Aksi</th>}
+          </tr>
         </thead>
         <tbody>
           {vehicles.map((vehicle) => (
             <tr key={vehicle._id}>
               <td><span className="plate-number">{vehicle.jenisKendaraan}</span></td>
-              <td>{vehicle.warna}</td>
+              {canDelete && (
+                <td>
+                  <button className="text-button danger" onClick={() => onDelete(vehicle)}>
+                    Hapus
+                  </button>
+                </td>
+              )}
             </tr>
           ))}
         </tbody>
       </table>
     </div>
+  )
+}
+
+function ParkingPage({
+  user,
+  savedVehicles,
+  loading,
+  busyPlate,
+  onLogin,
+  onRegisterVehicle,
+  onQuickEntry,
+}) {
+  const isLoggedIn = Boolean(user)
+
+  return (
+    <section className="vehicle-page">
+      <div className="page-heading">
+        <div>
+          <p className="eyebrow">MASUK CEPAT</p>
+          <h1>Catat Parkir</h1>
+          <p className="page-description">
+            Daftarkan plat dan jenis kendaraan sekali. Kunjungan berikutnya cukup tekan Masuk.
+          </p>
+        </div>
+        {isLoggedIn && (
+          <button
+            className="button button-primary"
+            onClick={onRegisterVehicle}
+          >
+            <span className="button-plus">+</span> Daftarkan kendaraan
+          </button>
+        )}
+      </div>
+
+      {!isLoggedIn ? (
+        <div className="notice">
+          Masuk untuk mendaftarkan kendaraan dan menggunakan fitur Masuk cepat.
+          <button className="inline-link notice-link" onClick={onLogin}>Masuk</button>
+        </div>
+      ) : null}
+
+      {isLoggedIn && (
+        <section className="panel">
+          <div className="panel-heading">
+            <div>
+              <h2>Kendaraan saya</h2>
+              <p>Pilih Masuk saat plat datang. Plat yang sedang parkir tidak dapat dimasukkan dua kali.</p>
+            </div>
+          </div>
+          {loading ? (
+            <div className="empty-state">Memuat kendaraan tersimpan...</div>
+          ) : !savedVehicles.length ? (
+            <div className="empty-state">
+              Belum ada plat tersimpan. Daftarkan plat dan jenis kendaraan untuk kunjungan pertama.
+            </div>
+          ) : (
+            <div className="table-scroll">
+              <table className="data-table">
+                <thead>
+                  <tr><th>Plat nomor</th><th>Jenis kendaraan</th><th>Status</th><th>Aksi</th></tr>
+                </thead>
+                <tbody>
+                  {savedVehicles.map((vehicle) => {
+                    const active = Boolean(vehicle.activeRecord)
+                    return (
+                      <tr key={vehicle.platNomor}>
+                        <td><span className="plate-number">{vehicle.platNomor}</span></td>
+                        <td>{vehicle.jenisKendaraan || '-'}</td>
+                        <td>
+                          <span className={active ? 'badge badge-active' : 'badge badge-complete'}>
+                            <span />{active ? 'Sedang parkir' : 'Di luar'}
+                          </span>
+                        </td>
+                        <td>
+                          <button
+                            className={active ? 'button button-secondary button-small' : 'button button-primary button-small'}
+                            onClick={() => onQuickEntry(vehicle)}
+                            disabled={active || busyPlate === vehicle.platNomor}
+                          >
+                            {active ? 'Sudah masuk' : busyPlate === vehicle.platNomor ? 'Memproses...' : 'Masuk'}
+                          </button>
+                        </td>
+                      </tr>
+                    )
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
+      )}
+    </section>
   )
 }
 
@@ -853,9 +1023,9 @@ function ResetPasswordDialog({ user, onClose, onSubmit }) {
   )
 }
 
-function ParkingDialog({ vehicles, onClose, onSubmit }) {
+function ParkingDialog({ onClose, onSubmit }) {
   const [platNomor, setPlatNomor] = useState('')
-  const [kendaraanId, setKendaraanId] = useState('')
+  const [jenisKendaraan, setJenisKendaraan] = useState('')
   const [error, setError] = useState('')
   const [saving, setSaving] = useState(false)
 
@@ -864,7 +1034,7 @@ function ParkingDialog({ vehicles, onClose, onSubmit }) {
     setSaving(true)
     setError('')
     try {
-      await onSubmit({ platNomor, kendaraanId })
+      await onSubmit({ platNomor, jenisKendaraan })
     } catch (requestError) {
       setError(requestError.message)
     } finally {
@@ -873,30 +1043,36 @@ function ParkingDialog({ vehicles, onClose, onSubmit }) {
   }
 
   return (
-    <Modal title="Catat kendaraan masuk" onClose={onClose}>
+    <Modal title="Daftarkan kendaraan" onClose={onClose}>
       <form className="form-stack" onSubmit={submit}>
-        <p className="modal-description">Waktu masuk akan dicatat otomatis saat formulir disimpan.</p>
+        <p className="modal-description">
+          Masukkan plat dan jenis kendaraan sekali. Jenis yang belum terdaftar akan ditambahkan otomatis.
+          Kunjungan berikutnya cukup tekan Masuk dari daftar kendaraan saya.
+        </p>
         <label>Plat nomor
           <input
             value={platNomor}
             onChange={(event) => setPlatNomor(event.target.value)}
-            placeholder="Contoh: B 1234 ABC"
+            placeholder="Contoh: BG 1234 AB"
             autoFocus
             required
           />
         </label>
         <label>Jenis kendaraan
-          <select value={kendaraanId} onChange={(event) => setKendaraanId(event.target.value)}>
-            <option value="">Pilih jika tersedia</option>
-            {vehicles.map((vehicle) => (
-              <option key={vehicle._id} value={vehicle._id}>{vehicle.jenisKendaraan} - {vehicle.warna}</option>
-            ))}
-          </select>
+          <input
+            value={jenisKendaraan}
+            onChange={(event) => setJenisKendaraan(event.target.value)}
+            placeholder="Contoh: Mobil atau Sepeda Motor"
+            maxLength={50}
+            required
+          />
         </label>
         {error && <p className="form-error" role="alert">{error}</p>}
         <div className="form-actions">
           <button type="button" className="button button-secondary" onClick={onClose}>Batal</button>
-          <button className="button button-primary" disabled={saving}>{saving ? 'Menyimpan...' : 'Simpan catatan'}</button>
+          <button className="button button-primary" disabled={saving}>
+            {saving ? 'Menyimpan...' : 'Daftarkan dan masuk'}
+          </button>
         </div>
       </form>
     </Modal>
@@ -905,7 +1081,6 @@ function ParkingDialog({ vehicles, onClose, onSubmit }) {
 
 function VehicleDialog({ onClose, onSubmit }) {
   const [jenisKendaraan, setJenisKendaraan] = useState('')
-  const [warna, setWarna] = useState('')
   const [error, setError] = useState('')
   const [saving, setSaving] = useState(false)
 
@@ -914,7 +1089,7 @@ function VehicleDialog({ onClose, onSubmit }) {
     setSaving(true)
     setError('')
     try {
-      await onSubmit({ jenisKendaraan, warna })
+      await onSubmit({ jenisKendaraan })
     } catch (requestError) {
       setError(requestError.message)
     } finally {
@@ -925,14 +1100,9 @@ function VehicleDialog({ onClose, onSubmit }) {
   return (
     <Modal title="Tambah jenis kendaraan" onClose={onClose}>
       <form className="form-stack" onSubmit={submit}>
-        <p className="modal-description">
-          Jenis kendaraan boleh berulang, tetapi kombinasi jenis dan warna harus unik.
-        </p>
+        <p className="modal-description">Masukkan satu jenis kendaraan, misalnya Mobil atau Sepeda Motor.</p>
         <label>Jenis kendaraan
           <input value={jenisKendaraan} onChange={(event) => setJenisKendaraan(event.target.value)} required />
-        </label>
-        <label>Warna
-          <input value={warna} onChange={(event) => setWarna(event.target.value)} required />
         </label>
         {error && <p className="form-error" role="alert">{error}</p>}
         <div className="form-actions">

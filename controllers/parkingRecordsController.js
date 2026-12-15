@@ -36,7 +36,11 @@
 // };
 
 const parkingRecords = require('../models/parkingRecordsModel');
+const Kendaraan = require('../models/kendaraanModel');
 const { errorHttp } = require('../middlewares/errorHandler');
+const mongoose = require('mongoose');
+const TARIF_PER_JAM = 5000;
+const MILIDETIK_PER_JAM = 60 * 60 * 1000;
 const LIMIT_DEFAULT = 10;
 const LIMIT_MAKS = 50;
 const FIELD_SORT = ['platNomor', 'waktuMasuk', 'waktuKeluar', 'createdAt'];
@@ -48,10 +52,97 @@ function angkaAman(nilai, bawaan, min, maks) {
   return Math.min(Math.max(n, min), maks);
 }
 
+function hitungBiaya(waktuMasuk, waktuKeluar) {
+  const durasi = new Date(waktuKeluar).getTime() - new Date(waktuMasuk).getTime();
+  if (!Number.isFinite(durasi) || durasi <= 0) return 0;
+  return Math.floor(durasi / MILIDETIK_PER_JAM) * TARIF_PER_JAM;
+}
+
 exports.create = async (req, res) => {
-    const {platNomor, waktuMasuk, waktuKeluar, biaya,kendaraan, kendaraanId } = req.body;
-    const parkingRecord = await parkingRecords.create({ platNomor, waktuMasuk, waktuKeluar, biaya, kendaraan, kendaraanId });
-    res.status(201).json(parkingRecord);
+  const platNomor = typeof req.body.platNomor === 'string'
+    ? req.body.platNomor.trim().replace(/\s+/g, ' ').toUpperCase()
+    : '';
+  if (!platNomor) throw errorHttp(400, 'platNomor wajib diisi');
+
+  const userId = req.user.id;
+  const recordAktif = await parkingRecords.findOne({
+    userId,
+    platNomor,
+    waktuKeluar: null,
+  });
+  if (recordAktif) {
+    return res.json({ ...recordAktif.toObject(), alreadyActive: true });
+  }
+
+  let kendaraan;
+  if (typeof req.body.jenisKendaraan === 'string' && req.body.jenisKendaraan.trim()) {
+    const jenisKendaraan = req.body.jenisKendaraan.trim();
+    if (jenisKendaraan.length > 50) {
+      throw errorHttp(400, 'jenisKendaraan maksimal 50 karakter');
+    }
+
+    kendaraan = await Kendaraan.findOne({ jenisKendaraan })
+      .collation({ locale: 'en', strength: 2 });
+
+    if (!kendaraan) {
+      try {
+        kendaraan = await Kendaraan.create({ jenisKendaraan });
+      } catch (err) {
+        if (err.code !== 11000) throw err;
+        kendaraan = await Kendaraan.findOne({ jenisKendaraan })
+          .collation({ locale: 'en', strength: 2 });
+        if (!kendaraan) throw err;
+      }
+    }
+  } else if (mongoose.isValidObjectId(req.body.kendaraanId)) {
+    kendaraan = await Kendaraan.findById(req.body.kendaraanId);
+  }
+
+  if (!kendaraan) {
+    throw errorHttp(400, 'Masukkan jenis kendaraan yang valid (maksimal 50 karakter)');
+  }
+
+  const parkingRecord = await parkingRecords.create({
+    platNomor,
+    userId,
+    waktuMasuk: new Date(),
+    biaya: 0,
+    kendaraanId: kendaraan._id,
+    kendaraan: {
+      kendaraanId: kendaraan._id,
+      jenisKendaraan: kendaraan.jenisKendaraan,
+    },
+  });
+  res.status(201).json(parkingRecord);
+};
+
+exports.getMyVehicles = async (req, res) => {
+  const records = await parkingRecords.find({ userId: req.user.id })
+    .select('platNomor kendaraan kendaraanId waktuKeluar')
+    .populate('kendaraanId', 'jenisKendaraan')
+    .sort({ createdAt: -1, _id: -1 })
+    .lean();
+
+  const vehiclesByPlate = new Map();
+  for (const record of records) {
+    const platNomor = record.platNomor?.trim().toUpperCase();
+    if (!platNomor) continue;
+
+    const existing = vehiclesByPlate.get(platNomor);
+    const activeRecord = !record.waktuKeluar ? record : existing?.activeRecord;
+    if (!existing) {
+      vehiclesByPlate.set(platNomor, {
+        platNomor,
+        jenisKendaraan: record.kendaraan?.jenisKendaraan || record.kendaraanId?.jenisKendaraan || '',
+        kendaraanId: record.kendaraanId?._id || record.kendaraan?.kendaraanId || '',
+        activeRecord,
+      });
+    } else if (activeRecord) {
+      existing.activeRecord = activeRecord;
+    }
+  }
+
+  res.json([...vehiclesByPlate.values()]);
 };
 
 exports.getAll = async (req, res) => {
@@ -94,27 +185,106 @@ exports.getAll = async (req, res) => {
   // populate() otomatis menambahkan kendaraanId ke hasil, jadi hanya dipanggil
   // bila kendaraanId memang diminta (atau bila tidak ada pemilihan field)
   if (!select || select.split(' ').includes('kendaraanId')) {
-    query.populate('kendaraanId', ' jenisKendaraan warna');
+    query.populate('kendaraanId', 'jenisKendaraan');
   }
 
-  const [data, total] = await Promise.all([query, parkingRecords.countDocuments(filter)]);
+  const [documents, total, summary] = await Promise.all([
+    query,
+    parkingRecords.countDocuments(filter),
+    parkingRecords.aggregate([
+      { $match: filter },
+      {
+        $group: {
+          _id: null,
+          totalBiaya: {
+            $sum: {
+              $cond: [
+                {
+                  $and: [
+                    { $ne: [{ $ifNull: ['$waktuKeluar', null] }, null] },
+                    { $ne: [{ $ifNull: ['$waktuMasuk', null] }, null] },
+                  ],
+                },
+                {
+                  $multiply: [
+                    {
+                      $max: [
+                        0,
+                        {
+                          $floor: {
+                            $divide: [
+                              { $subtract: ['$waktuKeluar', '$waktuMasuk'] },
+                              MILIDETIK_PER_JAM,
+                            ],
+                          },
+                        },
+                      ],
+                    },
+                    TARIF_PER_JAM,
+                  ],
+                },
+                0,
+              ],
+            },
+          },
+          activeCount: {
+            $sum: {
+              $cond: [
+                { $eq: [{ $ifNull: ['$waktuKeluar', null] }, null] },
+                1,
+                0,
+              ],
+            },
+          },
+        },
+      },
+    ]),
+  ]);
+  const data = documents.map((document) => {
+    const record = document.toObject();
+    if (record.waktuKeluar && record.waktuMasuk) {
+      record.biaya = hitungBiaya(record.waktuMasuk, record.waktuKeluar);
+    }
+    return record;
+  });
+  const { totalBiaya = 0, activeCount = 0 } = summary[0] || {};
 
-  res.json({ data, page, limit, total, totalPages: Math.ceil(total / limit) });
+  res.json({
+    data,
+    page,
+    limit,
+    total,
+    totalPages: Math.ceil(total / limit),
+    totalBiaya,
+    activeCount,
+  });
 };
 
 exports.getById = async (req, res) => {
   const data = await parkingRecords.findById(req.params.id).populate('kendaraanId');
   if (!data) throw errorHttp(404, 'Data tidak ditemukan');
-  res.json(data);
+  const record = data.toObject();
+  if (record.waktuKeluar && record.waktuMasuk) {
+    record.biaya = hitungBiaya(record.waktuMasuk, record.waktuKeluar);
+  }
+  res.json(record);
 };
 
 exports.update = async (req, res) => {
+  const record = await parkingRecords.findById(req.params.id);
+  if (!record) throw errorHttp(404, 'Data tidak ditemukan');
+  if (req.user.role !== 'admin' && String(record.userId) !== req.user.id) {
+    throw errorHttp(403, 'Anda hanya dapat memperbarui catatan parkir milik sendiri');
+  }
+  if (record.waktuKeluar) throw errorHttp(409, 'Kendaraan ini sudah dicatat keluar');
+
+  const waktuKeluar = new Date();
+  const biaya = hitungBiaya(record.waktuMasuk, waktuKeluar);
   const data = await parkingRecords.findByIdAndUpdate(
     req.params.id,
-    req.body,
+    { waktuKeluar, biaya },
     { returnDocument: 'after', runValidators: true }
   );
-  if (!data) throw errorHttp(404, 'Data tidak ditemukan');
   res.json(data);
 };
 

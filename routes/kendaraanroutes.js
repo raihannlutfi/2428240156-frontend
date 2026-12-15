@@ -6,5 +6,6 @@ const hanyaRole = require('../middlewares/hanyaRole');
 
 router.get('/', c.getAll);
 router.post('/', verifyToken, hanyaRole('admin'), c.create);
+router.delete('/:id', verifyToken, hanyaRole('admin'), c.remove);
 
 module.exports = router;

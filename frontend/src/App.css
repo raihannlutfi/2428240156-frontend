@@ -560,7 +560,8 @@
 }
 
 .error-banner,
-.notice {
+.notice,
+.success-banner {
   margin-bottom: 18px;
   padding: 12px 15px;
   border: 1px solid #f3c9c9;
@@ -574,6 +575,16 @@
   border-color: #d9e7ff;
   background: #f2f7ff;
   color: #42638f;
+}
+
+.success-banner {
+  border-color: #bde8cf;
+  background: #effaf3;
+  color: #24744d;
+}
+
+.notice-link {
+  margin-left: 8px;
 }
 
 .modal-backdrop {

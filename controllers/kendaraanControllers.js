@@ -1,20 +1,23 @@
 const Kendaraan = require('../models/kendaraanModel');
+const ParkingRecord = require('../models/parkingRecordsModel');
+const mongoose = require('mongoose');
+const { errorHttp } = require('../middlewares/errorHandler');
 
 exports.create = async (req, res) => {
   try {
-    const kendaraan = await Kendaraan.create(req.body);
+    if (typeof req.body.jenisKendaraan !== 'string' || !req.body.jenisKendaraan.trim()) {
+      return res.status(400).json({ message: 'jenisKendaraan wajib diisi' });
+    }
+
+    const kendaraan = await Kendaraan.create({
+      jenisKendaraan: req.body.jenisKendaraan.trim(),
+    });
     res.status(201).json(kendaraan);
   } catch (err) {
-    if (err.code === 11000 && err.keyPattern?.jenisKendaraan && err.keyPattern?.warna) {
-      const jenis = req.body.jenisKendaraan;
-      const warna = req.body.warna;
-      return res.status(409).json({
-        message: `Jenis kendaraan "${jenis}" dengan warna "${warna}" sudah terdaftar.`,
-      });
-    }
     if (err.code === 11000 && err.keyPattern?.jenisKendaraan) {
+      const jenis = req.body.jenisKendaraan;
       return res.status(409).json({
-        message: 'Indeks lama masih aktif. Jalankan migrasi indeks kendaraan, lalu mulai ulang backend.',
+        message: `Jenis kendaraan "${jenis}" sudah terdaftar.`,
       });
     }
     if (err.name === 'ValidationError') {
@@ -27,13 +30,30 @@ exports.create = async (req, res) => {
 exports.getAll = async (req, res) => {
   const filter = {};
   if (req.query.jenisKendaraan) {
-    filter['jenisKendaraan'] = String(req.query.jenisKendaraan).trim();
+    filter.jenisKendaraan = String(req.query.jenisKendaraan).trim();
   }
-  if (req.query.kendaraan) {
-    const kendaraan = await Kendaraan.findOne({ kode: String(req.query.kendaraan).toUpperCase() });
-    // Kode kendaraan tidak dikenal -> hasil kosong ($in: [] tidak cocok dengan apa pun)
-    filter.kendaraanId = kendaraan ? kendaraan._id : { $in: [] };
-  }
-  const data = await Kendaraan.find(filter);
+  const data = await Kendaraan.find(filter).collation({ locale: 'en', strength: 2 }).sort({ jenisKendaraan: 1 });
   res.json(data);
+};
+
+exports.remove = async (req, res) => {
+  if (!mongoose.isValidObjectId(req.params.id)) {
+    throw errorHttp(400, 'ID kendaraan tidak valid');
+  }
+
+  const kendaraan = await Kendaraan.findById(req.params.id);
+  if (!kendaraan) throw errorHttp(404, 'Kendaraan tidak ditemukan');
+
+  const dipakai = await ParkingRecord.exists({
+    $or: [
+      { kendaraanId: kendaraan._id },
+      { 'kendaraan.kendaraanId': kendaraan._id },
+    ],
+  });
+  if (dipakai) {
+    throw errorHttp(409, 'Kendaraan tidak dapat dihapus karena sudah digunakan pada catatan parkir');
+  }
+
+  await kendaraan.deleteOne();
+  res.status(204).send();
 };
