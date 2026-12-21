@@ -67,6 +67,10 @@ app.use('/parking-records', parkingRecordsroutes);
 app.use('/kendaraan', kendaraanRoutes);
 app.use('/auth', authRoutes);  
 app.use('/users', userRoutes);     
+app.use('/api/parking-records', parkingRecordsroutes);
+app.use('/api/kendaraan', kendaraanRoutes);
+app.use('/api/auth', authRoutes);
+app.use('/api/users', userRoutes);
 
 // ---------- Handler 404 dan error handler (paling bawah) ----------
 app.use(notFoundHandler);
