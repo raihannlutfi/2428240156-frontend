@@ -13,13 +13,28 @@ const kendaraanRoutes = require('./routes/kendaraanroutes');
 const authRoutes = require('./routes/authRoutes'); 
 const userRoutes = require('./routes/userRoutes'); 
  
-if (!process.env.JWT_SECRET) {
-  console.error('JWT_SECRET belum diisi di .env');
-  process.exit(1);
-}
-
 const app = express();
 const PORT = process.env.PORT || 3000;
+let databaseConnection;
+
+function connectToDatabase() {
+  if (!process.env.MONGODB_URI) {
+    return Promise.reject(new Error('MONGODB_URI belum diisi di environment'));
+  }
+
+  if (mongoose.connection.readyState === 1) {
+    return Promise.resolve();
+  }
+
+  if (!databaseConnection) {
+    databaseConnection = mongoose.connect(process.env.MONGODB_URI).catch((err) => {
+      databaseConnection = null;
+      throw err;
+    });
+  }
+
+  return databaseConnection;
+}
  
 // ---------- Middleware global ----------
 app.use(logger);
@@ -32,6 +47,14 @@ app.use(express.json());
 app.use((req, res, next) => {
   req.body ??= {};
   next();
+});
+
+app.use((req, res, next) => {
+  if (!process.env.JWT_SECRET) {
+    return next(new Error('JWT_SECRET belum diisi di environment'));
+  }
+
+  connectToDatabase().then(() => next()).catch(next);
 });
 
 // ---------- Route dasar ----------
@@ -49,12 +72,21 @@ app.use('/users', userRoutes);
 app.use(notFoundHandler);
 app.use(errorHandler);
 
-mongoose.connect(process.env.MONGODB_URI)
-  .then(() => {
-    console.log('Terhubung ke MongoDB');
-    app.listen(PORT, () => console.log(`Server berjalan di http://localhost:${PORT}`));
-  })
-  .catch((err) => {
-    console.error('Gagal terhubung:', err.message);
-    process.exit(1);
-  });
+module.exports = app;
+
+if (require.main === module) {
+  if (!process.env.JWT_SECRET) {
+    console.error('JWT_SECRET belum diisi di .env');
+    process.exitCode = 1;
+  } else {
+    connectToDatabase()
+      .then(() => {
+        console.log('Terhubung ke MongoDB');
+        app.listen(PORT, () => console.log(`Server berjalan di http://localhost:${PORT}`));
+      })
+      .catch((err) => {
+        console.error('Gagal terhubung:', err.message);
+        process.exitCode = 1;
+      });
+  }
+}
